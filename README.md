@@ -207,7 +207,7 @@ uv sync --frozen
 uv run python tools/config_dashboard/server.py --open
 # then open http://127.0.0.1:8765/ (or run tools/config_dashboard/start.sh)
 ```
-It reads the current `CUSTOM_CONFIG` GitHub Actions variable via `gh`, validates the settings, explains the resulting retrieval behavior in plain language, previews extracted keywords from your Zotero library, and saves changes back to `CUSTOM_CONFIG` (keeping a timestamped local backup). It can also trigger the `Test` workflow. The dashboard binds to `127.0.0.1` only. See `tools/config_dashboard/README.md` for details.
+It reads the current `CUSTOM_CONFIG` GitHub Actions variable via `gh`, validates the settings, explains the resulting retrieval behavior in plain language, previews extracted keywords from your Zotero library, and saves changes back to `CUSTOM_CONFIG` (keeping a timestamped local backup). Its **Run & schedule** panel can also trigger the `Test` or full `Main` workflow from the page, and pause/resume the daily schedule with the `AUTO_RUN` repository variable (when `AUTO_RUN` is `false`, scheduled `main.yml` runs are skipped; manual runs still work). The dashboard binds to `127.0.0.1` only. See `tools/config_dashboard/README.md` for details.
 
 ## 🚀 Sync with the latest version
 This project is in active development. You can subscribe this repo via `Watch` so that you can be notified once we publish new release.

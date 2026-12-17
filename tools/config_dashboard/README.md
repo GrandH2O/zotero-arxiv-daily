@@ -44,6 +44,10 @@ cd /Users/tyt/Work/zotero-arxiv-daily
    每日 Main 为 false）、强制开启或强制关闭。
 6. **高级 YAML** — 直接编辑完整 `CUSTOM_CONFIG` 原文。可校验并应用回表单；表单中未列出
    的字段（如 `reranker.local.encode_kwargs`、`reranker.api.*`）可在 YAML 中修改。
+7. **运行与计划** — 查看 `main.yml` 的定时计划、下次运行时间与 GitHub 工作流状态；
+   一键暂停/恢复每日自动运行（写 `AUTO_RUN` 变量），也可直接在页面上「保存并运行
+   Test」或「保存并立即正式运行」；下方列出 Main / Test 最近运行、状态与链接，每 15 秒
+   自动刷新，也可手动刷新。
 
 ## 保存、备份与测试
 
@@ -52,6 +56,15 @@ cd /Users/tyt/Work/zotero-arxiv-daily
   `gh variable set CUSTOM_CONFIG` → 回读校验。回读不一致会明确报错。
 - **保存并运行 Test** 在保存后会额外触发 `.github/workflows/test.yml`
   （`DEBUG=true`，每个来源最多 10 篇，约 2–4 分钟，**会真的发邮件**）。
+- **保存并立即正式运行** 在保存后触发 `.github/workflows/main.yml`（完整流程，约
+  12–25 分钟，**会真的发邮件**）；点击后会要求确认一次。
+- **自动运行开关** 写仓库变量 `AUTO_RUN=true|false`。暂停只把变量设为 `false`，不禁用
+  workflow；`main.yml` 的 job 上有条件
+  `if: ${{ github.event_name == 'workflow_dispatch' || vars.AUTO_RUN != 'false' }}`，
+  所以定时触发会跳过，手动 Main/Test 仍可运行。恢复时先确保 `main.yml` 已启用（被禁用
+  时页面会调用 `gh workflow enable`），再把 `AUTO_RUN` 设为 `true`。
+- **最近运行** 通过 `gh run list` / `gh workflow list` 读取 Main 与 Test 最近 12 条记录；
+  页面每 15 秒自动刷新，也可以点「刷新状态」。
 - 关键词预览需要本机 Zotero 正在运行（通过 local API 读取文库摘要），LLM 预览还需要
   本机 `~/.config/zotero-arxiv-daily/secrets.env` 或环境变量中有
   `OPENAI_API_KEY`/`OPENAI_API_BASE`（或使用本地 TF-IDF，不需要网络）。
@@ -75,19 +88,26 @@ tools/config_dashboard/
 ├── start.sh       # 启动脚本
 ├── README.md
 └── static/
-    ├── index.html # 单页表单（6 个区块 + 实时摘要/预览侧栏）
+    ├── index.html # 单页表单（7 个区块 + 实时摘要/预览侧栏）
     ├── style.css
     └── app.js     # 表单状态、实时摘要/YAML 同步、API 调用
 ```
 
 主要 API：`GET /api/config`、`POST /api/config`（保存）、`POST /api/preview`（校验并返回
 解释，不保存）、`POST /api/keywords/preview`、`POST /api/yaml/render`、`POST /api/yaml/parse`、
-`POST /api/test-run`、`GET /api/health`。
+`POST /api/test-run`、`POST /api/main-run`（可选带 `config` 先保存再触发 Main）、
+`POST /api/auto-run`（`{"enabled": true|false}`，暂停/恢复每日自动运行）、
+`GET /api/status`（计划、下次运行、AUTO_RUN、工作流状态、最近 Main/Test 运行）、
+`GET /api/health`。
+
+主工作流在定时触发时会检查 `AUTO_RUN != 'false'`（见 `.github/workflows/main.yml`）。
+如果需要把 `.github/workflows/main.yml` 的改动 push 到 fork，`gh` token 需要
+`workflow` scope：`gh auth refresh -h github.com -s workflow`。
 
 ## 测试与卸载
 
 ```bash
-uv run --frozen pytest -q tests/test_dashboard_core.py
+uv run --frozen pytest -q tests/test_dashboard_core.py tests/test_dashboard_run_controls.py
 ```
 
 LaunchAgent 的 plist 位于
