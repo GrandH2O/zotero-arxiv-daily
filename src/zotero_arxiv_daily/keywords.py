@@ -10,6 +10,12 @@ The workflow is intentionally simple and robust:
    Every matched keyword adds ``keywords.match_boost`` to the semantic
    relevance score produced by the reranker.  When ``match_boost`` is 0 the
    keywords are only displayed and do not affect ranking.
+
+The optional ``keywords.mode`` setting controls where the keyword list comes
+from: ``auto`` (default: LLM, with TF-IDF fallback), ``manual`` (only
+``keywords.manual``), ``hybrid`` (manual keywords first, then automatically
+extracted ones), or ``off``.  ``keywords.extractor`` can be ``llm`` (default)
+or ``tfidf`` for the automatic part.
 """
 
 from __future__ import annotations
@@ -45,6 +51,8 @@ KEYWORD_SYSTEM_PROMPT = (
 
 KEYWORD_MAX_INPUT_TOKENS = 20000
 KEYWORD_MAX_OUTPUT_TOKENS = 512
+KEYWORD_MODES = ("auto", "manual", "hybrid", "off")
+KEYWORD_EXTRACTORS = ("llm", "tfidf")
 
 _GENERIC_KEYWORDS = {
     "study",
@@ -212,6 +220,41 @@ def parse_keywords(text: str | None, max_keywords: int = 12) -> list[str]:
     return keywords
 
 
+def normalize_manual_keywords(values: Any, max_keywords: int | None = None) -> list[str]:
+    """Normalize user-supplied keywords from a list or a newline/comma string.
+
+    Manual keywords are intentionally not filtered by the generic-word list:
+    if the user typed a keyword, it is kept as long as it is non-empty and
+    reasonably short.  Duplicates (including case/punctuation variants) are
+    removed while preserving the user's order.
+    """
+    if values is None:
+        return []
+    if isinstance(values, str):
+        candidates = re.split(r"[\n,;]+", values)
+    elif isinstance(values, (list, tuple, set)) or (
+        not isinstance(values, (str, bytes, dict)) and hasattr(values, "__iter__")
+    ):
+        candidates = list(values)
+    else:
+        return []
+
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for value in candidates:
+        keyword = normalize_keyword(value)
+        if not keyword or len(keyword) > 80 or len(keyword.split()) > 10:
+            continue
+        key = normalize_for_match(keyword)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        keywords.append(keyword)
+        if max_keywords is not None and len(keywords) >= max_keywords:
+            break
+    return keywords
+
+
 def fallback_extract_keywords(corpus: list[CorpusPaper], max_keywords: int = 12) -> list[str]:
     """Offline TF-IDF fallback used when the LLM call or its JSON output fails."""
     abstracts = _unique_abstracts(corpus)
@@ -254,18 +297,25 @@ def fallback_extract_keywords(corpus: list[CorpusPaper], max_keywords: int = 12)
     return keywords
 
 
-def extract_salient_keywords(
-    corpus: list[CorpusPaper], openai_client: Any, config: DictConfig
+def _extract_auto_keywords(
+    corpus: list[CorpusPaper], openai_client: Any, config: DictConfig, max_keywords: int
 ) -> list[str]:
-    """Extract salient keywords from Zotero abstracts with LLM + TF-IDF fallback."""
-    if not bool(config.keywords.get("enabled", False)):
-        return []
-
-    max_keywords = max(1, int(config.keywords.num_keywords))
+    """Run the LLM keyword extractor, or TF-IDF when requested/on failure."""
     prompt, num_abstracts = build_keyword_prompt(corpus)
     if not prompt:
         logger.warning("No Zotero abstracts available for keyword extraction.")
         return []
+
+    extractor = str(config.keywords.get("extractor", "llm") or "llm").lower()
+    if extractor not in KEYWORD_EXTRACTORS:
+        logger.warning(
+            f"Unknown keywords.extractor {extractor!r}; expected one of {KEYWORD_EXTRACTORS}. Using 'llm'."
+        )
+        extractor = "llm"
+
+    if extractor == "tfidf":
+        logger.info(f"Extracting salient keywords from {num_abstracts} unique Zotero abstracts with TF-IDF...")
+        return fallback_extract_keywords(corpus, max_keywords=max_keywords)
 
     generation_kwargs = dict(config.llm.generation_kwargs)
     generation_kwargs["max_tokens"] = min(
@@ -297,6 +347,61 @@ def extract_salient_keywords(
     else:
         logger.warning("Keyword extraction returned no keywords; semantic ranking only.")
     return fallback
+
+
+def _merge_keywords(*groups: list[str]) -> list[str]:
+    """Concatenate keyword groups, removing duplicates by normalized form."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for keyword in group:
+            key = normalize_for_match(keyword)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            merged.append(keyword)
+    return merged
+
+
+def extract_salient_keywords(
+    corpus: list[CorpusPaper], openai_client: Any, config: DictConfig
+) -> list[str]:
+    """Return the keywords for this run according to ``keywords.mode``.
+
+    ``auto`` (default) uses the configured extractor (LLM with TF-IDF
+    fallback), ``manual`` uses only ``keywords.manual``, ``hybrid`` starts
+    with the manual list and appends automatically extracted keywords, and
+    ``off`` disables keyword extraction completely.
+    """
+    keywords_config = config.keywords
+    if not bool(keywords_config.get("enabled", False)):
+        return []
+
+    mode = str(keywords_config.get("mode", "auto") or "auto").lower()
+    if mode not in KEYWORD_MODES:
+        logger.warning(
+            f"Unknown keywords.mode {mode!r}; expected one of {KEYWORD_MODES}. Using 'auto'."
+        )
+        mode = "auto"
+    if mode == "off":
+        return []
+
+    max_keywords = max(1, int(keywords_config.num_keywords))
+    manual = normalize_manual_keywords(keywords_config.get("manual", []))
+
+    if mode == "manual":
+        if not manual:
+            logger.warning("keywords.mode is 'manual' but keywords.manual is empty; no keywords will be used.")
+        return manual
+
+    auto = _extract_auto_keywords(corpus, openai_client, config, max_keywords)
+    if mode == "hybrid":
+        combined = _merge_keywords(manual, auto)
+        if not combined:
+            logger.warning("No keywords available from manual list or automatic extraction.")
+        return combined
+
+    return auto
 
 
 def _keyword_pattern(keyword: str) -> re.Pattern[str] | None:

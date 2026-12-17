@@ -35,8 +35,15 @@ llm:
 
 keywords:
   enabled: false # Whether to extract salient keywords from the Zotero abstracts each run and boost papers that mention them. Example: true
+  mode: auto # Where keywords come from: auto (extract from Zotero abstracts), manual (use keywords.manual), hybrid (manual + automatic), or off. Example: hybrid
+  extractor: llm # How automatic keywords are produced: llm (with TF-IDF fallback) or tfidf (offline, no LLM call). Example: llm
+  manual: [] # Your own keywords used by manual/hybrid mode. Example: ["cell-free DNA", "liquid biopsy", "fragnostics"]
   num_keywords: 12 # The maximum number of salient keywords to extract. Example: 12
   match_boost: 1.0 # The relevance bonus added for each distinct matched keyword (the semantic relevance score is on a 0-10 scale). Set 0 to display keywords without changing the ranking. Example: 1.0
+
+retrieval:
+  lookback_days: null # Optional lookback window in UTC calendar days, including today (null keeps each source's default). With a value, arXiv uses its date-range API, bioRxiv/medRxiv use a date interval and chemRxiv uses the window start. Example: 3
+  max_candidates_per_source: null # Optional cap on candidate papers kept per source after retrieval and before reranking (null = unlimited). Useful to bound reranking time when lookback_days is large. Example: 100
 
 reranker:
   local:

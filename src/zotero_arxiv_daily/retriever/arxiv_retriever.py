@@ -2,6 +2,7 @@ from .base import BaseRetriever, register_retriever
 import arxiv
 from arxiv import Result as ArxivResult
 from ..protocol import Paper
+from ..retrieval_settings import get_lookback_days, get_lookback_start, get_max_candidates_per_source
 from ..utils import extract_markdown_from_pdf, extract_tex_code_from_tar
 import calendar
 from datetime import datetime, timezone
@@ -214,7 +215,72 @@ class ArxivRetriever(BaseRetriever):
         if self.config.source.arxiv.category is None:
             raise ValueError("category must be specified for arxiv.")
 
+    def _retrieve_raw_papers_by_date(self, start: datetime, end: datetime) -> list[ArxivResult]:
+        """Query the arXiv API for papers submitted in ``[start, end]`` (UTC)."""
+        categories = list(self.config.source.arxiv.category)
+        include_cross_list = bool(self.config.source.arxiv.get("include_cross_list", False))
+        max_candidates = get_max_candidates_per_source(self.config)
+        search_limit = max_candidates if max_candidates is not None else 500
+        if not include_cross_list:
+            # The category query also returns cross-listed papers.  Ask for
+            # some extra rows so that filtering to primary categories still
+            # leaves a useful candidate pool.
+            search_limit = min(search_limit * 2, 1000)
+        if self.config.executor.debug:
+            search_limit = min(search_limit, 10 if include_cross_list else 20)
+
+        category_query = " OR ".join(f"cat:{category}" for category in categories)
+        query = (
+            f"({category_query}) AND "
+            f"submittedDate:[{start:%Y%m%d%H%M} TO {end:%Y%m%d%H%M}]"
+        )
+        logger.info(
+            f"Retrieving arXiv papers submitted between {start:%Y-%m-%d %H:%M} and "
+            f"{end:%Y-%m-%d %H:%M} UTC (up to {search_limit} results)..."
+        )
+        client = arxiv.Client(page_size=min(100, search_limit), delay_seconds=3.0, num_retries=3)
+        search = arxiv.Search(
+            query=query,
+            max_results=search_limit,
+            sort_by=arxiv.SortCriterion.SubmittedDate,
+            sort_order=arxiv.SortOrder.Descending,
+        )
+        results = list(client.results(search))
+
+        raw_papers: list[ArxivResult] = []
+        seen_paper_ids: set[str] = set()
+        for paper in results:
+            published = paper.published
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+            else:
+                published = published.astimezone(timezone.utc)
+            if published < start or published > end:
+                continue
+            if not include_cross_list and paper.primary_category not in categories:
+                continue
+            paper_id = paper.entry_id.rsplit("/", 1)[-1]
+            if paper_id in seen_paper_ids:
+                continue
+            seen_paper_ids.add(paper_id)
+            raw_papers.append(paper)
+
+        raw_papers.sort(key=lambda paper: paper.published, reverse=True)
+        if self.config.executor.debug:
+            raw_papers = raw_papers[:10]
+        logger.info(
+            f"Retrieved {len(raw_papers)} arXiv papers from the date-range API "
+            f"(fetched {len(results)} results, include_cross_list={include_cross_list})."
+        )
+        return raw_papers
+
     def _retrieve_raw_papers(self) -> list[ArxivResult]:
+        if get_lookback_days(self.config) is not None:
+            now = datetime.now(timezone.utc)
+            start = get_lookback_start(self.config, now=now)
+            assert start is not None
+            return self._retrieve_raw_papers_by_date(start, now)
+
         query = '+'.join(self.config.source.arxiv.category)
         include_cross_list = self.config.source.arxiv.get("include_cross_list", False)
         rss_url = f"https://rss.arxiv.org/atom/{query}"

@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Zotero arXiv Daily · 检索配置台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230e6f58'/%3E%3Cpath d='M20 18h24v7H20zm0 12h24v7H20zm0 12h15v7H20z' fill='%23f3f0e8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<header class="topbar">
+  <a class="brand" href="/" aria-label="Zotero arXiv Daily 检索配置台">
+    <svg class="brand-mark" width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
+      <rect width="42" height="42" rx="12" fill="#0e6f58"/>
+      <path d="M11 12.5h20v4.6H11zm0 7.8h20v4.6H11zm0 7.8h12.5v4.6H11z" fill="#f3f0e8"/>
+      <circle cx="31.5" cy="30.2" r="4.1" fill="#f2b761"/>
+    </svg>
+    <span class="brand-copy">
+      <strong>Zotero arXiv Daily</strong>
+      <span>检索配置台</span>
+    </span>
+  </a>
+  <div class="topbar-right">
+    <span class="repo-pill" title="保存目标：GitHub 仓库的 Actions Variable CUSTOM_CONFIG">
+      <span class="live-dot"></span>
+      <span class="repo-kicker">写入目标</span>
+      <code id="repoPill">…</code>
+    </span>
+    <button class="btn btn-quiet btn-sm" id="reloadBtn" type="button">↻ 重新读取</button>
+  </div>
+</header>
+
+<main id="app" hidden>
+
+  <section class="hero">
+    <div class="hero-main">
+      <p class="eyebrow"><span class="eyebrow-dot"></span>SEARCH POLICY STUDIO</p>
+      <h1>决定每天递给你的，<br><em>是哪几篇文献。</em></h1>
+      <p class="hero-lede">关键词、时间窗口、来源与分类、候选规模、Zotero 范围——所有影响最终邮件内容的开关都在这里。保存后写入 GitHub Actions 变量 <code>CUSTOM_CONFIG</code>，下一轮工作流立即采用，不用改代码。</p>
+    </div>
+    <div class="hero-stats" aria-label="当前配置摘要">
+      <div class="hero-stat">
+        <span class="stat-k">每次推送</span>
+        <span class="stat-v"><span id="heroCount">–</span><small>篇</small></span>
+      </div>
+      <div class="hero-stat">
+        <span class="stat-k">检索来源</span>
+        <span class="stat-v"><span id="heroSources">–</span><small>个</small></span>
+      </div>
+      <div class="hero-stat">
+        <span class="stat-k">回溯窗口</span>
+        <span class="stat-v"><span id="heroLookback">–</span><small id="heroLookbackUnit"></small></span>
+      </div>
+    </div>
+  </section>
+
+  <nav class="quicknav" aria-label="页面章节">
+    <a href="#sec-sources"><span>01</span>来源与领域</a>
+    <a href="#sec-keywords"><span>02</span>关键词策略</a>
+    <a href="#sec-time"><span>03</span>时间与数量</a>
+    <a href="#sec-zotero"><span>04</span>Zotero 范围</a>
+    <a href="#sec-model"><span>05</span>排序与摘要</a>
+    <a href="#sec-yaml"><span>06</span>高级 YAML</a>
+  </nav>
+
+  <div class="workspace">
+    <div class="main-col">
+
+      <!-- 01 sources -->
+      <section class="card" id="sec-sources" aria-labelledby="h-sources">
+        <header class="card-head">
+          <span class="section-no">01</span>
+          <div>
+            <h2 id="h-sources">检索来源与领域</h2>
+            <p>决定每天去哪些平台、看哪些方向。分类使用各平台的官方名称；只在来源被选中时生效。</p>
+          </div>
+        </header>
+        <div id="sourceGrid" class="source-grid"></div>
+        <div class="note-strip">
+          <strong>小提示</strong>
+          <span>arXiv 的分类可包含 <code>cross-list</code> 论文——只想要主分类论文时保持关闭；chemRxiv 无分类过滤，全量新预印本交给语义排序筛选。</span>
+        </div>
+      </section>
+
+      <!-- 02 keywords -->
+      <section class="card" id="sec-keywords" aria-labelledby="h-keywords">
+        <header class="card-head">
+          <span class="section-no">02</span>
+          <div>
+            <h2 id="h-keywords">关键词策略</h2>
+            <p>每一轮从 Zotero 摘要里提炼最突出的词，或直接使用你指定的词；命中关键词的论文会获得加分并优先进入推送。</p>
+          </div>
+        </header>
+
+        <div class="switch-line main-switch">
+          <label class="switch">
+            <input type="checkbox" id="keywordsEnabled">
+            <span class="slider"></span>
+            <span class="sr-only">启用关键词</span>
+          </label>
+          <div class="switch-copy">
+            <strong>启用关键词提取与加分</strong>
+            <span id="keywordsEnabledHint">开启后，每轮会自动处理关键词；关闭则完全按语义相似度排序。</span>
+          </div>
+        </div>
+
+        <div class="mode-grid" role="radiogroup" aria-label="关键词来源">
+          <label class="mode-card">
+            <input type="radio" name="kwMode" value="auto">
+            <span class="mode-sign">✦</span>
+            <strong>自动提取</strong>
+            <small>每轮从 Zotero 摘要提炼最新关键词</small>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="kwMode" value="hybrid">
+            <span class="mode-sign">✦<i>+</i></span>
+            <strong>混合</strong>
+            <small>你给的手动词 + 每轮自动提取的词</small>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="kwMode" value="manual">
+            <span class="mode-sign">✎</span>
+            <strong>仅手动</strong>
+            <small>只用你列出的关键词，不调 LLM 提取</small>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="kwMode" value="off">
+            <span class="mode-sign">○</span>
+            <strong>关闭</strong>
+            <small>不用关键词，回到纯语义排序</small>
+          </label>
+        </div>
+
+        <div id="keywordFields">
+          <div class="field-grid">
+            <div class="field">
+              <span class="field-label">自动提取引擎 <span class="field-hint" id="kwExtractorHintTag">自动 / 混合模式</span></span>
+              <div class="segmented" id="kwExtractorGroup" role="radiogroup" aria-label="自动提取引擎">
+                <label><input type="radio" name="kwExtractor" value="llm"><span>LLM 提炼</span></label>
+                <label><input type="radio" name="kwExtractor" value="tfidf"><span>本地 TF-IDF</span></label>
+              </div>
+              <p class="hint" id="extractorHint"></p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="numKeywords">最多提取几个关键词 <span class="field-hint">自动 / 混合模式</span></label>
+              <div class="input-with-suffix">
+                <input type="number" id="numKeywords" min="1" max="50" step="1" inputmode="numeric">
+                <span>个</span>
+              </div>
+              <p class="hint">过多会稀释匹配；12–18 个通常足够覆盖摘要主题。</p>
+            </div>
+          </div>
+
+          <div class="field" id="manualFieldWrap">
+            <label class="field-label" for="manualKeywords">
+              手动关键词 <span class="field-hint">仅手动 / 混合模式使用，每行一个，也可用逗号分隔</span>
+            </label>
+            <textarea id="manualKeywords" rows="3" spellcheck="false" placeholder="cell-free DNA&#10;liquid biopsy&#10;nucleosome footprints"></textarea>
+            <div class="manual-meta">
+              <span id="manualHint" class="hint"></span>
+              <span class="hint">手动词与候选论文的标题 / 摘要做不区分大小写的包含匹配（支持简单词形变化）。</span>
+            </div>
+          </div>
+
+          <div class="keyword-tools-row">
+            <button id="keywordPreviewBtn" class="btn btn-soft" type="button">✦ 从 Zotero 摘要预览关键词</button>
+            <span id="keywordPreviewStatus" class="inline-status" role="status"></span>
+          </div>
+          <div id="keywordPreviewResults" class="keyword-results" hidden></div>
+
+          <div class="field boost-field">
+            <div class="boost-head">
+              <label class="field-label" for="matchBoost">关键词命中加分 <span class="field-hint">match_boost · 语义分是 0–10 量级</span></label>
+              <div class="boost-inputs">
+                <input type="range" id="boostRange" min="0" max="3" step="0.1" aria-label="关键词加分滑块">
+                <input type="number" id="matchBoost" min="0" max="10" step="0.1" inputmode="decimal">
+              </div>
+            </div>
+            <p class="hint">每命中一个不同关键词，总分加 <code>match_boost</code>。设为 <code>0</code> 时只展示关键词、不改变排序；默认 <code>1.0</code>。改动后取决于关键词命中数与语义分差，排位会动态变化。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03 time -->
+      <section class="card" id="sec-time" aria-labelledby="h-time">
+        <header class="card-head">
+          <span class="section-no">03</span>
+          <div>
+            <h2 id="h-time">时间范围与数量</h2>
+            <p>控制“往回看多久、每个来源最多抓多少候选、最后发几篇”。候选越多，本地 rerank 越慢。</p>
+          </div>
+        </header>
+
+        <div class="field">
+          <label class="field-label" for="lookbackDays">回溯时间窗口 <span class="field-hint">UTC 自然日，包含今天</span></label>
+          <div class="preset-row" id="lookbackPresets" role="group" aria-label="回溯天数预设">
+            <button type="button" class="preset" data-action="lookback" data-lookback="">不限 · 默认</button>
+            <button type="button" class="preset" data-action="lookback" data-lookback="1">1 天</button>
+            <button type="button" class="preset" data-action="lookback" data-lookback="3">3 天</button>
+            <button type="button" class="preset" data-action="lookback" data-lookback="7">7 天</button>
+            <button type="button" class="preset" data-action="lookback" data-lookback="14">14 天</button>
+            <button type="button" class="preset" data-action="lookback" data-lookback="30">30 天</button>
+            <span class="preset-divider"></span>
+            <div class="inline-number">
+              <input type="number" id="lookbackDays" min="1" max="60" step="1" inputmode="numeric" placeholder="自定义" aria-label="回溯天数">
+              <span>天</span>
+            </div>
+          </div>
+          <p class="hint" id="lookbackHint"></p>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="maxCandidates">每个来源候选上限 <span class="field-hint">retrieval.max_candidates_per_source</span></label>
+            <div class="input-with-suffix">
+              <input type="number" id="maxCandidates" min="1" max="1000" step="1" inputmode="numeric" placeholder="不限">
+              <span>篇</span>
+            </div>
+            <p class="hint">抓取后、重排前，每个来源只保留前 N 篇。留空 = 不限制。</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="maxPaperNum">最终推送篇数 <span class="field-hint">executor.max_paper_num</span></label>
+            <div class="input-with-suffix">
+              <input type="number" id="maxPaperNum" min="1" max="500" step="1" inputmode="numeric">
+              <span>篇</span>
+            </div>
+            <p class="hint">每封邮件最多附上多少篇论文（含 TL;DR）。</p>
+          </div>
+        </div>
+
+        <div class="switch-line">
+          <label class="switch">
+            <input type="checkbox" id="sendEmpty">
+            <span class="slider"></span>
+            <span class="sr-only">没有新论文时仍发送空邮件</span>
+          </label>
+          <div class="switch-copy">
+            <strong>没有新论文时也发送一封空邮件</strong>
+            <span>关闭时（推荐）：当天没有候选就安静略过；开启后会收到“今日暂无新论文”的提示邮件。</span>
+          </div>
+        </div>
+
+        <div class="callout">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 7.5v5.2l3.1 1.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span><strong>耗时参考：</strong>本地 rerank 是主要耗时。上一次 225 篇候选在 GitHub runner 上重排约 <strong>19 分 42 秒</strong>（整轮 12 分钟左右的记录不包含更长重排），设了回溯后建议同时给每来源设候选上限。Test 运行固定 <code>DEBUG=true</code>，每来源只取前 10 篇，非常适合快速试跑。</span>
+        </div>
+      </section>
+
+      <!-- 04 zotero -->
+      <section class="card" id="sec-zotero" aria-labelledby="h-zotero">
+        <header class="card-head">
+          <span class="section-no">04</span>
+          <div>
+            <h2 id="h-zotero">Zotero 文献范围</h2>
+            <p>关键词和语义排序都来自你的 Zotero 文库。这里用集合路径的 glob 模式限定参与计算和筛选的文献。</p>
+          </div>
+        </header>
+
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="includePath">只包含这些集合路径 <span class="field-hint">include_path · 每行一个 glob</span></label>
+            <textarea id="includePath" rows="4" spellcheck="false" class="mono-input" placeholder="2026/survey/**&#10;2026/reading-group/**"></textarea>
+            <p class="hint">留空 = 不限制。设置后，路径不匹配（包括未分类）的 Zotero 条目会被排除。</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="ignorePath">排除这些集合路径 <span class="field-hint">ignore_path · 每行一个 glob</span></label>
+            <textarea id="ignorePath" rows="4" spellcheck="false" class="mono-input" placeholder="2026/ignore/**&#10;archive/**"></textarea>
+            <p class="hint">留空 = 不排除。同时匹配 include 与 ignore 时，以排除为准。</p>
+          </div>
+        </div>
+        <div class="note-strip">
+          <strong>读取规则</strong>
+          <span>只使用带摘要的 <code>journalArticle</code> / <code>conferencePaper</code> / <code>preprint</code> 条目作为“兴趣语料”与关键词来源。Zotero 的 ID / API Key 保存在 GitHub Secrets（<code>ZOTERO_ID</code>、<code>ZOTERO_KEY</code>），本页不会显示它们。</span>
+        </div>
+      </section>
+
+      <!-- 05 model -->
+      <section class="card" id="sec-model" aria-labelledby="h-model">
+        <header class="card-head">
+          <span class="section-no">05</span>
+          <div>
+            <h2 id="h-model">语义排序与摘要模型</h2>
+            <p>关键词加分之外，主排序仍是“候选摘要 ↔ Zotero 摘要”的 embedding 相似度；TL;DR、单位提取和自动关键词共用一个 LLM。</p>
+          </div>
+        </header>
+
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="rerankerSelect">语义排序器 <span class="field-hint">executor.reranker</span></label>
+            <select id="rerankerSelect">
+              <option value="local">本地嵌入模型（local）· 无需额外 API</option>
+              <option value="api">API embedding（api）· 更快</option>
+            </select>
+            <p class="hint" id="rerankerSelectHint"></p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="llmLanguage">TL;DR 语言 <span class="field-hint">llm.language</span></label>
+            <input type="text" id="llmLanguage" list="languageOptions" placeholder="Chinese">
+            <datalist id="languageOptions">
+              <option value="Chinese"></option>
+              <option value="English"></option>
+              <option value="中文"></option>
+            </datalist>
+            <p class="hint">目前为 <code>Chinese</code>；可直接改成 <code>English</code> 等。</p>
+          </div>
+        </div>
+
+        <div id="localRerankerFields">
+          <div class="field">
+            <label class="field-label" for="localModel">本地 embedding 模型 <span class="field-hint">reranker.local.model</span></label>
+            <input type="text" id="localModel" spellcheck="false" class="mono-input" placeholder="jinaai/jina-embeddings-v5-text-nano-retrieval">
+            <p class="hint" id="encodeKwargsHint"></p>
+          </div>
+        </div>
+
+        <div id="apiRerankerFields" hidden>
+          <div class="field-grid">
+            <div class="field">
+              <label class="field-label" for="apiBaseUrl">Embedding API Base URL</label>
+              <input type="text" id="apiBaseUrl" spellcheck="false" placeholder="https://api.openai.com/v1">
+            </div>
+            <div class="field">
+              <label class="field-label" for="apiModel">Embedding 模型名</label>
+              <input type="text" id="apiModel" spellcheck="false" placeholder="text-embedding-3-large">
+            </div>
+            <div class="field">
+              <label class="field-label" for="apiKey">Embedding API Key</label>
+              <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-…">
+            </div>
+            <div class="field">
+              <label class="field-label" for="apiBatchSize">批次大小 <span class="field-hint">可留空</span></label>
+              <input type="number" id="apiBatchSize" min="1" step="1" inputmode="numeric" placeholder="例如 64">
+            </div>
+          </div>
+        </div>
+
+        <hr class="rule">
+
+        <div class="field-grid three">
+          <div class="field">
+            <label class="field-label" for="llmModel">LLM 模型 <span class="field-hint">llm.generation_kwargs.model</span></label>
+            <input type="text" id="llmModel" spellcheck="false" placeholder="deepseek-chat">
+          </div>
+          <div class="field">
+            <label class="field-label" for="llmMaxTokens">最大输出 tokens <span class="field-hint">max_tokens</span></label>
+            <input type="number" id="llmMaxTokens" min="64" max="32768" step="1" inputmode="numeric">
+          </div>
+          <div class="field">
+            <label class="field-label" for="llmApiMode">调用模式 <span class="field-hint">llm.api_mode</span></label>
+            <select id="llmApiMode">
+              <option value="chat_completion">chat_completion（OpenAI 兼容）</option>
+              <option value="response">response（Responses API）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="debugMode">调试模式 <span class="field-hint">executor.debug</span></label>
+            <select id="debugMode">
+              <option value="follow">跟随工作流环境（推荐）</option>
+              <option value="true">强制开启 · 每来源最多 10 篇</option>
+              <option value="false">强制关闭</option>
+            </select>
+            <p class="hint">“跟随工作流”保存为 <code>${oc.env:DEBUG,null}</code>：Test 运行自动是调试模式，每日 Main 自动是完整模式。</p>
+          </div>
+          <div class="field">
+            <span class="field-label">凭据与 API Base URL</span>
+            <div class="credential-note">
+              <code>OPENAI_API_KEY</code>、<code>OPENAI_API_BASE</code>、<code>ZOTERO_KEY</code> 等保存在 GitHub Secrets 和本机 <code>~/.config/zotero-arxiv-daily/secrets.env</code>，不在此处修改。Embedding API 使用 <code>reranker.api.*</code>，仅在换成 api 排序时生效。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 06 yaml -->
+      <section class="card" id="sec-yaml" aria-labelledby="h-yaml">
+        <header class="card-head">
+          <span class="section-no">06</span>
+          <div>
+            <h2 id="h-yaml">高级 YAML</h2>
+            <p>完整 CUSTOM_CONFIG 的原文。高级用法：直接编辑全部字段（含本页没列出的 <code>reranker.local.encode_kwargs</code> 等），校验后立即回填表单。</p>
+          </div>
+        </header>
+        <div class="yaml-toolbar">
+          <button class="btn btn-quiet btn-sm" id="yamlSyncBtn" type="button">↻ 从当前表单刷新</button>
+          <button class="btn btn-soft btn-sm" id="yamlApplyBtn" type="button">✓ 校验 YAML 并应用</button>
+          <span id="yamlStatus" class="inline-status" role="status">已与表单同步</span>
+        </div>
+        <textarea id="yamlEditor" class="yaml-editor" rows="20" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="CUSTOM_CONFIG YAML 编辑器"></textarea>
+        <p class="hint">修改 YAML 后请点“校验 YAML 并应用”，或直接点右侧保存（会先自动校验）。这里只改 GitHub 的 <code>CUSTOM_CONFIG</code> 变量，不会改仓库里的文件。</p>
+      </section>
+
+      <footer class="page-foot">
+        <span>本地配置台 · 只监听 127.0.0.1</span>
+        <span class="dot-sep">·</span>
+        <span>保存写入 <code>CUSTOM_CONFIG</code>，上一版本自动备份到 <code>~/.config/zotero-arxiv-daily/backups/</code></span>
+      </footer>
+    </div>
+
+    <aside class="side-col">
+      <section class="card summary-card" id="sec-summary" aria-labelledby="h-summary">
+        <div class="summary-head">
+          <div>
+            <p class="eyebrow dark"><span class="eyebrow-dot"></span>LIVE BRIEF</p>
+            <h2 id="h-summary">当前检索逻辑</h2>
+          </div>
+          <span class="live-badge"><span class="live-dot"></span>实时</span>
+        </div>
+        <div id="summarySections" class="summary-body"></div>
+        <div id="summaryWarnings" class="summary-warnings" hidden></div>
+        <div class="summary-foot">改动表单后这里会即时更新；只有点保存才会写入 GitHub。</div>
+      </section>
+
+      <section class="card save-card">
+        <div class="save-status-row">
+          <span id="dirtyBadge" class="status-badge saved"><span class="status-dot"></span><span id="dirtyText">读取中</span></span>
+          <span id="saveMeta" class="save-meta"></span>
+        </div>
+        <button id="saveBtn" class="btn btn-primary btn-block" type="button">保存到 GitHub</button>
+        <button id="testRunBtn" class="btn btn-soft btn-block" type="button">保存并运行 Test</button>
+        <div id="validationBox" class="validation-box" role="alert" hidden></div>
+        <p class="hint save-hint">保存会立即更新 GitHub 变量 <code>CUSTOM_CONFIG</code> 并自动备份上一版本；不会自动发邮件。Test 会按 <code>DEBUG=true</code> 真实发一封测试邮件（每来源最多 10 篇，约 2–4 分钟）。</p>
+        <a id="actionsLink" class="text-link" href="#" target="_blank" rel="noopener">查看 GitHub Actions ↗</a>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<div id="loadingScreen" class="loading-screen">
+  <div class="loading-card">
+    <div class="loading-spinner" aria-hidden="true"></div>
+    <p id="loadingText">正在从 GitHub 读取 CUSTOM_CONFIG…</p>
+  </div>
+</div>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>

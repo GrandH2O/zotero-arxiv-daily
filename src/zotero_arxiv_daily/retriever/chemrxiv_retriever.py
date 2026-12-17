@@ -9,6 +9,7 @@ from loguru import logger
 
 from .base import BaseRetriever, register_retriever
 from ..protocol import Paper
+from ..retrieval_settings import get_lookback_days, get_lookback_start
 
 
 @register_retriever("chemrxiv")
@@ -76,7 +77,12 @@ class ChemrxivRetriever(BaseRetriever):
         return match is not None and int(match.group(1)) > 1
 
     def _retrieve_raw_papers(self) -> list[dict[str, Any]]:
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=self.lookback_hours)
+        lookback_days = get_lookback_days(self.config)
+        if lookback_days is not None:
+            cutoff = get_lookback_start(self.config, now=datetime.now(timezone.utc))
+            assert cutoff is not None
+        else:
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=self.lookback_hours)
         include_new_versions = bool(getattr(self.retriever_config, "include_new_versions", False))
 
         collection = []
@@ -109,7 +115,13 @@ class ChemrxivRetriever(BaseRetriever):
                 break
 
         if len(collection) == 0:
-            logger.warning(f"No chemRxiv paper found in the last {self.lookback_hours} hours.")
+            if lookback_days is not None:
+                logger.warning(
+                    f"No chemRxiv paper found since {cutoff.isoformat()} "
+                    f"(lookback_days={lookback_days})."
+                )
+            else:
+                logger.warning(f"No chemRxiv paper found in the last {self.lookback_hours} hours.")
         if self.config.executor.debug:
             collection = collection[:10]
         return collection

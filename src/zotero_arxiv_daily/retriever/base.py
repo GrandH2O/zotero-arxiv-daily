@@ -5,6 +5,7 @@ from tqdm import tqdm
 from typing import Type
 from time import sleep
 from loguru import logger
+from ..retrieval_settings import get_max_candidates_per_source
 
 
 class BaseRetriever(ABC):
@@ -23,6 +24,13 @@ class BaseRetriever(ABC):
 
     def retrieve_papers(self) -> list[Paper]:
         raw_papers = self._retrieve_raw_papers()
+        max_candidates = get_max_candidates_per_source(self.config)
+        if max_candidates is not None and len(raw_papers) > max_candidates:
+            logger.info(
+                f"Limiting {self.name} to the first {max_candidates} of "
+                f"{len(raw_papers)} candidate papers."
+            )
+            raw_papers = raw_papers[:max_candidates]
         logger.info("Processing papers...")
         papers = []
         for raw_paper in tqdm(raw_papers, total=len(raw_papers), desc="Converting papers"):

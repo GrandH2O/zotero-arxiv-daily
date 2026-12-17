@@ -145,8 +145,15 @@ llm:
 
 keywords:
   enabled: false # Whether to extract salient keywords from your Zotero abstracts each run and boost matching candidates. Example: true
+  mode: auto # Where keywords come from: auto (extract from Zotero abstracts), manual (use keywords.manual), hybrid (manual + automatic), or off. Example: hybrid
+  extractor: llm # How automatic keywords are produced: llm (with TF-IDF fallback) or tfidf (offline, no LLM call). Example: llm
+  manual: [] # Your own keywords used by manual/hybrid mode. Example: ["cell-free DNA", "liquid biopsy", "fragnostics"]
   num_keywords: 12 # The maximum number of salient keywords to extract. Example: 12
   match_boost: 1.0 # The relevance bonus added for each distinct matched keyword (the semantic relevance score is on a 0-10 scale). Set to 0 to display keywords without changing the ranking. Example: 1.0
+
+retrieval:
+  lookback_days: null # Optional lookback window in UTC calendar days, including today (null keeps each source's default). With a value, arXiv uses its date-range API, bioRxiv/medRxiv use a date interval and chemRxiv uses the window start. Example: 3
+  max_candidates_per_source: null # Optional cap on candidate papers kept per source after retrieval and before reranking (null = unlimited). Useful to bound reranking time when lookback_days is large. Example: 100
 
 reranker:
   local:
@@ -169,7 +176,9 @@ executor:
   reranker: local # The reranker to use. Example: 'local' or 'api'
 ```
 
-When `keywords.enabled` is `true`, each run asks the configured LLM to extract up to `num_keywords` salient keywords from the unique abstracts in your Zotero library (falling back to a local TF-IDF extractor if the LLM call or its JSON output fails). Papers are still retrieved and semantically reranked as usual, then each candidate whose title or abstract matches a keyword receives `match_boost` per distinct matched keyword before the top `executor.max_paper_num` papers are selected. The extracted keywords and each paper's matched keywords are shown at the top of and inside the email. Keywords are used as a soft boost for ranking, not as a hard filter.
+When `keywords.enabled` is `true`, `keywords.mode` decides where keywords come from: `auto` asks the configured LLM to extract up to `num_keywords` salient keywords from the unique abstracts in your Zotero library (falling back to a local TF-IDF extractor if the LLM call or its JSON output fails); `manual` uses only `keywords.manual`; `hybrid` combines both; and `off` keeps the feature disabled. `keywords.extractor` can force the automatic extractor to `tfidf` for an offline, no-LLM run. Papers are still retrieved and semantically reranked as usual, then each candidate whose title or abstract matches a keyword receives `match_boost` per distinct matched keyword before the top `executor.max_paper_num` papers are selected. The extracted keywords and each paper's matched keywords are shown at the top of and inside the email. Keywords are used as a soft boost for ranking, not as a hard filter.
+
+`retrieval.lookback_days` optionally broadens (or narrows) the candidate window to the last N UTC calendar days—including today—instead of each source's default: arXiv is queried through its API by submission date, bioRxiv/medRxiv use a date-interval endpoint with pagination, and chemRxiv starts from the window start. `retrieval.max_candidates_per_source` optionally caps how many candidates each source contributes to the reranker (large lookback windows can otherwise make local reranking slow). Both default to `null`, which keeps the original behavior.
 
 That's all! Now you can test the workflow by manually triggering it:
 ![test](./assets/test.png)
@@ -190,6 +199,15 @@ Supported by [uv](https://github.com/astral-sh/uv), this workflow can easily run
 cd zotero-arxiv-daily
 uv run main.py
 ```
+
+### Local configuration dashboard
+For a point-and-click way to edit everything that affects retrieval, a local web dashboard is included:
+```bash
+uv sync --frozen
+uv run python tools/config_dashboard/server.py --open
+# then open http://127.0.0.1:8765/ (or run tools/config_dashboard/start.sh)
+```
+It reads the current `CUSTOM_CONFIG` GitHub Actions variable via `gh`, validates the settings, explains the resulting retrieval behavior in plain language, previews extracted keywords from your Zotero library, and saves changes back to `CUSTOM_CONFIG` (keeping a timestamped local backup). It can also trigger the `Test` workflow. The dashboard binds to `127.0.0.1` only. See `tools/config_dashboard/README.md` for details.
 
 ## 🚀 Sync with the latest version
 This project is in active development. You can subscribe this repo via `Watch` so that you can be notified once we publish new release.
