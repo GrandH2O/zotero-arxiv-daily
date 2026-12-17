@@ -6,6 +6,9 @@ on:
 
 jobs:
   calculate-and-send:
+    # AUTO_RUN=false pauses scheduled deliveries from the local dashboard.
+    # Manual runs (workflow_dispatch) and the Test workflow still run.
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.AUTO_RUN != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -61,6 +61,10 @@ const state = {
   keywordPreview: null,
   lastSavedText: '',
   serverTime: '',
+  status: null,
+  statusLoading: false,
+  statusTimer: null,
+  autoBusy: false,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -551,6 +555,8 @@ function updateStats() {
     $('heroLookback').textContent = String(lb);
     $('heroLookbackUnit').textContent = '天';
   }
+  const runMax = $('runMaxPaper');
+  if (runMax) runMax.textContent = (n == null || Number.isNaN(Number(n))) ? '–' : String(n);
 }
 
 function renderSummary(exp) {
@@ -810,6 +816,7 @@ async function loadFromGithub(first) {
       throw new Error('GitHub 上的 CUSTOM_CONFIG 未通过校验：' + (msg || '未知错误'));
     }
     hydrate(res.data);
+    loadStatus(false);
     if (!first) showToast('已从 GitHub 重新读取 CUSTOM_CONFIG', 'success', 3000);
   } catch (err) {
     if (first) showLoadError(err.message || String(err));
@@ -878,18 +885,33 @@ async function applyYaml() {
 }
 
 function setSaveButtons(busy) {
-  ['saveBtn', 'testRunBtn', 'reloadBtn'].forEach((id) => {
+  document.querySelectorAll('[data-run-kind]').forEach((el) => {
+    el.disabled = busy;
+  });
+  ['reloadBtn', 'refreshRunsBtn'].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = busy;
   });
+  const autoBtn = $('autoRunToggleBtn');
+  if (autoBtn) autoBtn.disabled = busy || !state.status;
 }
 
-async function saveConfig(runTest) {
-  if (state.saving) return;
+const SAVE_MODES = {
+  save: { endpoint: '/api/config', btnId: 'saveBtn', lastSavedText: '已保存 · 备份已生成' },
+  test: { endpoint: '/api/test-run', btnId: 'testRunBtn', lastSavedText: '已保存并触发 Test' },
+  main: { endpoint: '/api/main-run', btnId: 'mainRunBtn', lastSavedText: '已保存并触发 Main' },
+};
+
+async function saveConfig(kind, triggerBtn) {
+  if (kind === true) kind = 'test';
+  if (kind === false || kind === undefined || kind === null) kind = 'save';
+  const mode = SAVE_MODES[kind] || SAVE_MODES.save;
+  if (state.saving || state.autoBusy) return;
+  if (kind === 'main' && !window.confirm('正式运行会按当前配置立即执行完整流程并发送真实邮件，通常 12–25 分钟。确定继续吗？')) return;
   state.saving = true;
   clearTimeout(state.previewTimer);
-  const btn = runTest ? $('testRunBtn') : $('saveBtn');
-  btn.classList.add('is-busy');
+  const btn = triggerBtn || $(mode.btnId);
+  if (btn) btn.classList.add('is-busy');
   setSaveButtons(true);
   clearValidation();
 
@@ -913,7 +935,7 @@ async function saveConfig(runTest) {
     }
 
     const cfg = collectConfig();
-    const res = await api(runTest ? '/api/test-run' : '/api/config', { config: cfg });
+    const res = await api(mode.endpoint, { config: cfg });
 
     if (!res.ok) {
       if (Array.isArray(res.data.errors)) showValidation(res.data.errors);
@@ -927,7 +949,7 @@ async function saveConfig(runTest) {
     state.explanation = res.data.explanation;
     state.yamlDirty = false;
     state.dirty = false;
-    state.lastSavedText = runTest ? '已保存并触发 Test' : '已保存 · 备份已生成';
+    state.lastSavedText = mode.lastSavedText;
     state.keywordPreview = null;
 
     applyConfigToForm(state.config);
@@ -938,8 +960,15 @@ async function saveConfig(runTest) {
     clearValidation();
     updateDirtyBadge();
 
-    if (runTest) {
-      showToast('已保存并触发 Test 工作流，约 2–4 分钟后在 GitHub Actions 查看结果。', 'success', 6000);
+    const actionMessage = $('runActionMessage');
+    if (kind === 'test') {
+      showToast('已保存并触发 Test 工作流，约 2–4 分钟后在「最近运行」查看结果。', 'success', 6000);
+      if (actionMessage) { actionMessage.hidden = false; actionMessage.textContent = 'Test 已触发（DEBUG 调试，约 2–4 分钟）。下面「最近运行」会自动刷新。'; }
+      setTimeout(() => loadStatus(false), 1200);
+    } else if (kind === 'main') {
+      showToast('已保存并触发正式运行 Main（约 12–25 分钟），状态会自动刷新；完成后会真实发送每日邮件。', 'success', 6500);
+      if (actionMessage) { actionMessage.hidden = false; actionMessage.textContent = '正式运行 Main 已触发（约 12–25 分钟）。下面「最近运行」会自动刷新。'; }
+      setTimeout(() => loadStatus(false), 1200);
     } else {
       showToast('已保存到 GitHub，CUSTOM_CONFIG 已更新；下一轮工作流会使用新配置。', 'success', 4500);
     }
@@ -948,9 +977,181 @@ async function saveConfig(runTest) {
     showToast('保存出错：' + (err && err.message ? err.message : String(err)), 'error', 6000);
   } finally {
     state.saving = false;
-    btn.classList.remove('is-busy');
+    if (btn) btn.classList.remove('is-busy');
     setSaveButtons(false);
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 运行与计划                                                                  */
+/* -------------------------------------------------------------------------- */
+
+const RUN_STATE_META = {
+  success: ['成功', 'success'],
+  failure: ['失败', 'failure'],
+  cancelled: ['已取消', 'muted'],
+  skipped: ['已跳过', 'muted'],
+  timed_out: ['超时', 'failure'],
+  action_required: ['需要处理', 'warn'],
+  neutral: ['完成', 'muted'],
+  startup_failure: ['启动失败', 'failure'],
+};
+
+function fmtBeijing(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(d);
+  } catch (err) {
+    return d.toLocaleString();
+  }
+}
+
+function runStateInfo(run) {
+  const status = String(run.status || 'unknown');
+  if (status === 'completed') {
+    const conclusion = String(run.conclusion || '');
+    const meta = RUN_STATE_META[conclusion] || [conclusion || '已完成', 'muted'];
+    return { label: meta[0], cls: meta[1] };
+  }
+  if (status === 'in_progress') return { label: '运行中', cls: 'running' };
+  if (['queued', 'waiting', 'requested', 'pending'].includes(status)) return { label: '排队中', cls: 'queued' };
+  return { label: status, cls: 'muted' };
+}
+
+function runRowHtml(run) {
+  const st = runStateInfo(run);
+  const isMain = run.kind === 'main';
+  const kindLabel = isMain ? 'Main · 正式' : 'Test · 调试';
+  const title = run.title || run.workflow || (isMain ? 'Send emails daily' : 'Test');
+  const sha = (run.head_sha || '').slice(0, 7);
+  const sub = [sha ? 'commit ' + sha : '', run.event || ''].filter(Boolean).join(' · ');
+  const href = run.url || '#';
+  return '<a class="run-row" href="' + escapeHtml(href) + '" target="_blank" rel="noopener">'
+    + '<span class="run-kind ' + (isMain ? 'main' : 'test') + '">' + escapeHtml(kindLabel) + '</span>'
+    + '<span class="run-main"><strong>' + escapeHtml(title) + '</strong>'
+    + (sub ? '<span class="run-sub">' + escapeHtml(sub) + '</span>' : '') + '</span>'
+    + '<span class="run-when" title="' + escapeHtml(run.created_at || '') + '">' + escapeHtml(fmtBeijing(run.created_at)) + '</span>'
+    + '<span class="run-state ' + st.cls + '">' + escapeHtml(st.label) + '</span>'
+    + '<span class="run-id">#' + escapeHtml(String(run.id == null ? '—' : run.id)) + ' ↗</span>'
+    + '</a>';
+}
+
+function renderRunStatus(data) {
+  if (!data) return;
+  const auto = data.auto_run || {};
+  const schedule = auto.schedule || {};
+  const enabled = auto.enabled === true;
+  const wfState = String(auto.workflow_state || 'unknown');
+
+  const badge = $('autoRunBadge');
+  if (badge) badge.className = 'status-badge ' + (enabled ? 'saved' : 'dirty');
+  if ($('autoRunBadgeText')) $('autoRunBadgeText').textContent = enabled ? '自动运行已开启' : '自动运行已暂停';
+  if ($('autoRunSchedule')) $('autoRunSchedule').textContent = schedule.label || '未找到定时计划';
+  if ($('autoRunNext')) {
+    if (!enabled) $('autoRunNext').textContent = '已暂停（不自动运行）';
+    else if (schedule.next_run_utc) $('autoRunNext').textContent = fmtBeijing(schedule.next_run_utc) + '（北京时间）';
+    else $('autoRunNext').textContent = '—';
+  }
+  if ($('autoRunWorkflowState')) {
+    const wfLabels = {
+      active: 'active（可正常触发）',
+      disabled_manually: 'disabled（被手动禁用）',
+      disabled_fork: 'disabled_fork（fork 未启用）',
+      deleted: '已删除',
+      unknown: '未知',
+    };
+    $('autoRunWorkflowState').textContent = wfLabels[wfState] || wfState;
+  }
+  const toggle = $('autoRunToggleBtn');
+  if (toggle) {
+    toggle.textContent = enabled ? '⏸ 暂停每日自动运行' : '▶ 开启每日自动运行';
+    toggle.className = 'btn ' + (enabled ? 'btn-quiet' : 'btn-primary') + ' btn-block';
+    toggle.disabled = state.autoBusy || state.saving;
+  }
+  const hint = $('autoRunHint');
+  if (hint) {
+    hint.textContent = enabled
+      ? '自动运行已开启：按上面的计划自动执行 Main（使用当前已保存的 CUSTOM_CONFIG）。暂停只会跳过定时触发。'
+      : '自动运行已暂停：定时触发会被跳过。手动 Main 和 Test 仍可立即运行。';
+  }
+
+  const list = $('runList');
+  if (list) {
+    const runs = Array.isArray(data.runs) ? data.runs : [];
+    list.innerHTML = runs.length
+      ? runs.map(runRowHtml).join('')
+      : '<div class="run-empty">还没有 Main 或 Test 的运行记录。</div>';
+  }
+  const warningBox = $('runListHint');
+  if (warningBox) {
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    warningBox.hidden = warnings.length === 0;
+    warningBox.textContent = warnings.length ? ('部分状态读取失败：' + warnings.join('；')) : '';
+    warningBox.classList.toggle('error', warnings.length > 0);
+  }
+  if ($('runsCheckedAt')) {
+    $('runsCheckedAt').textContent = data.checked_at ? ('更新于 ' + fmtBeijing(data.checked_at) + ' 北京时间') : '已刷新';
+  }
+}
+
+async function loadStatus(showError) {
+  if (state.statusLoading) return;
+  state.statusLoading = true;
+  const btn = $('refreshRunsBtn');
+  if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
+  try {
+    const res = await api('/api/status');
+    if (!res.ok) throw new Error(res.data.error || '读取运行状态失败');
+    state.status = res.data;
+    renderRunStatus(state.status);
+    if (showError) showToast('运行状态已刷新', 'success', 2200);
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if ($('runList')) $('runList').innerHTML = '<div class="run-empty error">读取运行状态失败：' + escapeHtml(msg) + '</div>';
+    if (showError) showToast('读取运行状态失败：' + msg, 'error', 5000);
+  } finally {
+    state.statusLoading = false;
+    if (btn) { btn.disabled = state.saving || state.autoBusy; btn.classList.remove('is-busy'); }
+  }
+}
+
+async function toggleAutoRun() {
+  if (state.autoBusy || state.saving) return;
+  const auto = state.status && state.status.auto_run ? state.status.auto_run : null;
+  if (!auto) return;
+  const target = !(auto.enabled === true);
+  if (!target && !window.confirm('暂停每日自动运行？暂停期间定时触发将被跳过；手动 Main / Test 仍可使用。')) return;
+  state.autoBusy = true;
+  setSaveButtons(true);
+  const btn = $('autoRunToggleBtn');
+  if (btn) btn.classList.add('is-busy');
+  try {
+    const res = await api('/api/auto-run', { enabled: target });
+    if (!res.ok) throw new Error(res.data.error || '更新自动运行状态失败');
+    if (res.data.status) state.status = res.data.status;
+    renderRunStatus(state.status);
+    showToast(res.data.message || (target ? '已开启自动运行' : '已暂停自动运行'), 'success', 5000);
+  } catch (err) {
+    showToast('更新自动运行失败：' + (err && err.message ? err.message : String(err)), 'error', 6000);
+  } finally {
+    state.autoBusy = false;
+    if (btn) btn.classList.remove('is-busy');
+    setSaveButtons(false);
+    if (state.status) renderRunStatus(state.status);
+  }
+}
+
+function startStatusPolling() {
+  if (state.statusTimer) return;
+  state.statusTimer = setInterval(() => {
+    if (document.hidden || !state.loaded || state.saving || state.autoBusy || state.statusLoading) return;
+    loadStatus(false);
+  }, 15000);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1031,8 +1232,11 @@ function bindEvents() {
   $('app').addEventListener('change', onFormEvent);
   $('app').addEventListener('click', onAppClick);
   $('reloadBtn').addEventListener('click', reloadFromGithub);
-  $('saveBtn').addEventListener('click', () => saveConfig(false));
-  $('testRunBtn').addEventListener('click', () => saveConfig(true));
+  document.querySelectorAll('[data-run-kind]').forEach((btn) => {
+    btn.addEventListener('click', () => saveConfig(btn.dataset.runKind, btn));
+  });
+  $('autoRunToggleBtn').addEventListener('click', toggleAutoRun);
+  $('refreshRunsBtn').addEventListener('click', () => loadStatus(true));
   $('keywordPreviewBtn').addEventListener('click', previewKeywords);
   $('yamlApplyBtn').addEventListener('click', applyYaml);
   $('yamlSyncBtn').addEventListener('click', syncYamlFromForm);
@@ -1050,6 +1254,7 @@ function bindEvents() {
 
 function init() {
   bindEvents();
+  startStatusPolling();
   loadFromGithub(true);
 }
 

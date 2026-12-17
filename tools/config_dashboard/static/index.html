@@ -40,7 +40,7 @@
     <div class="hero-main">
       <p class="eyebrow"><span class="eyebrow-dot"></span>SEARCH POLICY STUDIO</p>
       <h1>决定每天递给你的，<br><em>是哪几篇文献。</em></h1>
-      <p class="hero-lede">关键词、时间窗口、来源与分类、候选规模、Zotero 范围——所有影响最终邮件内容的开关都在这里。保存后写入 GitHub Actions 变量 <code>CUSTOM_CONFIG</code>，下一轮工作流立即采用，不用改代码。</p>
+      <p class="hero-lede">关键词、时间窗口、来源与分类、候选规模、Zotero 范围——所有影响最终邮件内容的开关都在这里。保存后写入 GitHub Actions 变量 <code>CUSTOM_CONFIG</code>，下一轮工作流立即采用，不用改代码；也可以直接测试、手动运行或开关每日自动运行。</p>
     </div>
     <div class="hero-stats" aria-label="当前配置摘要">
       <div class="hero-stat">
@@ -65,6 +65,7 @@
     <a href="#sec-zotero"><span>04</span>Zotero 范围</a>
     <a href="#sec-model"><span>05</span>排序与摘要</a>
     <a href="#sec-yaml"><span>06</span>高级 YAML</a>
+    <a href="#sec-run"><span>07</span>运行与计划</a>
   </nav>
 
   <div class="workspace">
@@ -395,6 +396,68 @@
         <p class="hint">修改 YAML 后请点“校验 YAML 并应用”，或直接点右侧保存（会先自动校验）。这里只改 GitHub 的 <code>CUSTOM_CONFIG</code> 变量，不会改仓库里的文件。</p>
       </section>
 
+      <!-- 07 run -->
+      <section class="card" id="sec-run" aria-labelledby="h-run">
+        <header class="card-head">
+          <span class="section-no">07</span>
+          <div>
+            <h2 id="h-run">运行与计划</h2>
+            <p>保存之后，在这里直接运行 Test（调试模式，每个来源最多 10 篇）或 Main（完整流程），也可以一键暂停或恢复每日自动运行。所有运行都会真实发送到你的收件邮箱。</p>
+          </div>
+        </header>
+
+        <div class="run-grid">
+          <div class="run-box auto-box">
+            <div class="run-box-head">
+              <div>
+                <p class="run-kicker">AUTO RUN</p>
+                <h3>每日自动运行</h3>
+              </div>
+              <span id="autoRunBadge" class="status-badge muted"><span class="status-dot"></span><span id="autoRunBadgeText">读取中</span></span>
+            </div>
+            <dl class="run-facts">
+              <div><dt>定时计划</dt><dd id="autoRunSchedule">读取中…</dd></div>
+              <div><dt>下次自动运行</dt><dd id="autoRunNext">—</dd></div>
+              <div><dt>GitHub 工作流</dt><dd id="autoRunWorkflowState">读取中…</dd></div>
+            </dl>
+            <div class="run-actions">
+              <button id="autoRunToggleBtn" class="btn btn-primary btn-block" type="button" disabled>读取中…</button>
+            </div>
+            <p class="hint" id="autoRunHint">开启时，每天按 main.yml 的 cron 自动发送；暂停只跳过定时触发，不影响手动运行或 Test。</p>
+          </div>
+
+          <div class="run-box manual-box">
+            <div class="run-box-head">
+              <div>
+                <p class="run-kicker">RUN NOW</p>
+                <h3>立即运行</h3>
+              </div>
+              <span class="run-tag">会先保存当前表单</span>
+            </div>
+            <p class="run-manual-copy">点击按钮会先按当前页面配置保存到 GitHub（产生备份），然后直接触发对应工作流——不用打开 GitHub 网页。</p>
+            <div class="run-actions run-actions-grid">
+              <button id="panelTestRunBtn" class="btn btn-soft btn-block" type="button" data-run-kind="test">🧪 保存并运行 Test（调试）</button>
+              <button id="panelMainRunBtn" class="btn btn-amber btn-block" type="button" data-run-kind="main">▶ 保存并立即正式运行</button>
+            </div>
+            <p class="hint">Test：<code>DEBUG=true</code>，每个来源最多 10 篇，约 2–4 分钟。Main：完整配置（最多 <span id="runMaxPaper">–</span> 篇），约 12–25 分钟。两者都会发送真实邮件。</p>
+          </div>
+        </div>
+
+        <div class="run-live-head">
+          <div>
+            <h3>最近运行</h3>
+            <p class="hint">显示 Send emails daily（Main）与 Test 的最近记录；每 15 秒自动刷新。</p>
+          </div>
+          <div class="run-live-tools">
+            <span id="runsCheckedAt" class="inline-status">尚未刷新</span>
+            <button id="refreshRunsBtn" class="btn btn-quiet btn-sm" type="button">↻ 刷新状态</button>
+          </div>
+        </div>
+        <div id="runList" class="run-list"><div class="run-empty">正在读取运行状态…</div></div>
+        <div id="runListHint" class="hint" hidden></div>
+        <div id="runActionMessage" class="run-action-message" role="status" hidden></div>
+      </section>
+
       <footer class="page-foot">
         <span>本地配置台 · 只监听 127.0.0.1</span>
         <span class="dot-sep">·</span>
@@ -421,10 +484,11 @@
           <span id="dirtyBadge" class="status-badge saved"><span class="status-dot"></span><span id="dirtyText">读取中</span></span>
           <span id="saveMeta" class="save-meta"></span>
         </div>
-        <button id="saveBtn" class="btn btn-primary btn-block" type="button">保存到 GitHub</button>
-        <button id="testRunBtn" class="btn btn-soft btn-block" type="button">保存并运行 Test</button>
+        <button id="saveBtn" class="btn btn-primary btn-block" type="button" data-run-kind="save">保存到 GitHub</button>
+        <button id="testRunBtn" class="btn btn-soft btn-block" type="button" data-run-kind="test">保存并运行 Test</button>
+        <button id="mainRunBtn" class="btn btn-amber btn-block" type="button" data-run-kind="main">▶ 保存并立即正式运行</button>
         <div id="validationBox" class="validation-box" role="alert" hidden></div>
-        <p class="hint save-hint">保存会立即更新 GitHub 变量 <code>CUSTOM_CONFIG</code> 并自动备份上一版本；不会自动发邮件。Test 会按 <code>DEBUG=true</code> 真实发一封测试邮件（每来源最多 10 篇，约 2–4 分钟）。</p>
+        <p class="hint save-hint">保存会立即更新 GitHub 变量 <code>CUSTOM_CONFIG</code> 并自动备份上一版本；不会自动发邮件。Test 会按 <code>DEBUG=true</code> 真实发测试邮件（每来源最多 10 篇，约 2–4 分钟）；正式运行会启动完整 Main 流程（约 12–25 分钟）。自动运行开关在「运行与计划」。</p>
         <a id="actionsLink" class="text-link" href="#" target="_blank" rel="noopener">查看 GitHub Actions ↗</a>
       </section>
     </aside>

@@ -7,15 +7,17 @@ HTTP layer in ``server.py`` only deals with JSON and static files.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -203,6 +205,201 @@ def trigger_test_run(repo: str | None = None) -> dict[str, Any]:
         "message": "已触发 Test 工作流。它使用 DEBUG=true（每个来源最多 10 篇）并会发送真实邮件，通常 2–4 分钟完成。",
         "url": f"https://github.com/{repo}/actions/workflows/test.yml",
         "detail": out,
+    }
+
+
+AUTO_RUN_VARIABLE = "AUTO_RUN"
+RUN_LIST_FIELDS = (
+    "databaseId,workflowName,displayTitle,status,conclusion,event,"
+    "headSha,createdAt,updatedAt,url"
+)
+MAIN_WORKFLOW_NAME = "Send emails daily"
+TEST_WORKFLOW_NAME = "Test"
+
+
+def trigger_main_run(repo: str | None = None) -> dict[str, Any]:
+    """Dispatch the real daily workflow (no DEBUG truncation)."""
+    repo = repo or get_repo_slug()
+    out = _gh(
+        ["workflow", "run", "main.yml", "--repo", repo, "--ref", "main"],
+        timeout=60,
+    ).strip()
+    return {
+        "ok": True,
+        "message": "已触发正式运行（Send emails daily）。它按当前 CUSTOM_CONFIG 完整执行并真实发送每日邮件，通常 12–25 分钟；状态会自动刷新。",
+        "url": f"https://github.com/{repo}/actions/workflows/main.yml",
+        "detail": out,
+    }
+
+
+def get_schedule_info(now: datetime | None = None) -> dict[str, Any]:
+    """Describe daily schedule from main.yml and compute its next UTC occurrence."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        text = (REPO_ROOT / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    match = re.search(r"^\s*-\s*cron:\s*['\"]([^'\"]+)['\"]\s*$", text, re.MULTILINE)
+    cron = match.group(1).strip() if match else None
+    if cron:
+        daily = re.fullmatch(r"(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*", cron)
+        if daily:
+            minute, hour = int(daily.group(1)), int(daily.group(2))
+            if 0 <= minute <= 59 and 0 <= hour <= 23:
+                next_utc = now.astimezone(timezone.utc).replace(
+                    hour=hour, minute=minute, second=0, microsecond=0
+                )
+                if next_utc <= now:
+                    next_utc += timedelta(days=1)
+                local = next_utc.astimezone(ZoneInfo("Asia/Shanghai"))
+                return {
+                    "cron": cron,
+                    "label": f"每天 {hour:02d}:{minute:02d} UTC（北京时间 {local.strftime('%H:%M')}）",
+                    "next_run_utc": next_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+    return {
+        "cron": cron,
+        "label": f"cron: {cron}" if cron else "未找到定时计划",
+        "next_run_utc": None,
+    }
+
+
+def _json_list(raw: str, what: str) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(raw or "[]")
+    except json.JSONDecodeError as exc:
+        raise DashboardError(f"解析{what}失败：{exc}") from exc
+    if not isinstance(data, list):
+        raise DashboardError(f"{what}格式不正确（需要列表）")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def get_run_status(repo: str | None = None) -> dict[str, Any]:
+    """Return auto-run status, schedule, and the latest Main/Test runs.
+
+    Failures are reported as human-readable warnings inside the payload rather
+    than hiding the whole status section (for example transient gh errors).
+    """
+    repo = repo or get_repo_slug()
+    warnings: list[str] = []
+    workflows: list[dict[str, Any]] = []
+    try:
+        workflows = _json_list(
+            _gh(
+                ["workflow", "list", "--repo", repo, "--all", "--json", "id,name,state,path"],
+                timeout=45,
+            ),
+            "工作流状态",
+        )
+    except Exception as exc:  # noqa: BLE001 - shown to the user as a warning
+        warnings.append(f"读取工作流状态失败：{exc}")
+
+    def _workflow(path: str, name: str) -> dict[str, Any] | None:
+        for item in workflows:
+            if item.get("path") == path or item.get("name") == name:
+                return item
+        return None
+
+    main_wf = _workflow(".github/workflows/main.yml", MAIN_WORKFLOW_NAME)
+    test_wf = _workflow(".github/workflows/test.yml", TEST_WORKFLOW_NAME)
+    workflow_state = str(main_wf.get("state", "unknown")) if main_wf else "unknown"
+
+    var_enabled = True
+    try:
+        values = _json_list(
+            _gh(["variable", "list", "--repo", repo, "--json", "name,value"], timeout=45),
+            "仓库变量",
+        )
+        found = next((v for v in values if v.get("name") == AUTO_RUN_VARIABLE), None)
+        if found is not None:
+            var_enabled = str(found.get("value", "")).strip().lower() not in ("false", "0", "no", "off")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"读取 {AUTO_RUN_VARIABLE} 变量失败：{exc}")
+
+    runs: list[dict[str, Any]] = []
+    try:
+        raw_runs = _json_list(
+            _gh(
+                ["run", "list", "--repo", repo, "--limit", "12", "--json", RUN_LIST_FIELDS],
+                timeout=45,
+            ),
+            "运行记录",
+        )
+        for item in raw_runs:
+            name = str(item.get("workflowName", ""))
+            if name == MAIN_WORKFLOW_NAME:
+                kind = "main"
+            elif name == TEST_WORKFLOW_NAME:
+                kind = "test"
+            else:
+                continue
+            runs.append(
+                {
+                    "id": item.get("databaseId"),
+                    "kind": kind,
+                    "workflow": name,
+                    "title": item.get("displayTitle") or name,
+                    "status": item.get("status") or "unknown",
+                    "conclusion": item.get("conclusion") or "",
+                    "event": item.get("event") or "",
+                    "head_sha": item.get("headSha") or "",
+                    "created_at": item.get("createdAt") or "",
+                    "updated_at": item.get("updatedAt") or "",
+                    "url": item.get("url") or "",
+                }
+            )
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"读取运行记录失败：{exc}")
+    runs.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+
+    return {
+        "ok": True,
+        "repo": repo,
+        "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "auto_run": {
+            "enabled": bool(var_enabled and workflow_state == "active"),
+            "variable_enabled": bool(var_enabled),
+            "variable": AUTO_RUN_VARIABLE,
+            "workflow_state": workflow_state,
+            "schedule": get_schedule_info(),
+        },
+        "workflows": workflows,
+        "runs": runs,
+        "warnings": warnings,
+    }
+
+
+def set_auto_run_enabled(enabled: bool, repo: str | None = None) -> dict[str, Any]:
+    """Turn the daily schedule on/off without disabling the whole workflow.
+
+    main.yml checks the repository variable AUTO_RUN for schedule events only;
+    workflow_dispatch (manual Main / Test) still works while paused.
+    """
+    repo = repo or get_repo_slug()
+    value = "true" if enabled else "false"
+    if enabled:
+        # Recover if the workflow itself was disabled in GitHub's UI.
+        _gh(["workflow", "enable", "main.yml", "--repo", repo], timeout=60)
+    _gh(
+        ["variable", "set", AUTO_RUN_VARIABLE, "--repo", repo, "--body", value],
+        timeout=60,
+    )
+    stored = _gh(["variable", "get", AUTO_RUN_VARIABLE, "--repo", repo], timeout=60)
+    if stored.strip().lower() != value:
+        raise DashboardError(
+            f"已写入 {AUTO_RUN_VARIABLE}，但回读值与预期不一致；请刷新后检查 GitHub 仓库变量。"
+        )
+    return {
+        "ok": True,
+        "enabled": enabled,
+        "variable": AUTO_RUN_VARIABLE,
+        "message": (
+            "已开启每日自动运行：定时触发会按当前 CUSTOM_CONFIG 正常执行。"
+            if enabled
+            else "已暂停每日自动运行：定时触发将被跳过；手动运行与 Test 不受影响。"
+        ),
     }
 
 

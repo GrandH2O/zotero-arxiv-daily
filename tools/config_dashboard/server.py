@@ -171,6 +171,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         "server_time": _now(),
                     }
                 )
+            if path == "/api/status":
+                return self._json(200, core.get_run_status())
             if path.startswith("/api/"):
                 return self._error(404, f"未知 API：{path}")
             return self._error(404, "页面不存在")
@@ -242,6 +244,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 num_keywords = body.get("num_keywords")
                 result = core.preview_keywords(config, extractor=extractor, num_keywords=num_keywords)
                 return self._json(200, result)
+
+            if path == "/api/auto-run":
+                enabled = body.get("enabled")
+                if not isinstance(enabled, bool):
+                    return self._error(
+                        400,
+                        "enabled 必须是布尔值 true 或 false",
+                        [{"path": "enabled", "message": "需要 true 或 false"}],
+                    )
+                result = core.set_auto_run_enabled(enabled)
+                status = core.get_run_status()
+                return self._ok({**result, "status": status, "server_time": _now()})
+
+            if path == "/api/main-run":
+                saved_result = None
+                config_in = body.get("config")
+                if config_in is not None:
+                    saved_result = core.save_remote_config(config_in)
+                run = core.trigger_main_run()
+                payload: dict = {"message": run["message"], "url": run["url"], "detail": run.get("detail", "")}
+                if saved_result is not None:
+                    payload["config"] = saved_result["config"]
+                    payload["yaml"] = saved_result["yaml"]
+                    payload["backup"] = saved_result.get("backup")
+                    payload["bytes"] = saved_result.get("bytes")
+                    payload["explanation"] = core.explain_config(saved_result["config"])
+                    payload["saved"] = True
+                else:
+                    payload["saved"] = False
+                return self._ok(payload)
 
             if path == "/api/test-run":
                 saved_result = None
