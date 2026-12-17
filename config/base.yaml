@@ -33,6 +33,11 @@ llm:
     model: ???
   language: English # Preferred language for the TL;DR. Example: English
 
+keywords:
+  enabled: false # Whether to extract salient keywords from the Zotero abstracts each run and boost papers that mention them. Example: true
+  num_keywords: 12 # The maximum number of salient keywords to extract. Example: 12
+  match_boost: 1.0 # The relevance bonus added for each distinct matched keyword (the semantic relevance score is on a 0-10 scale). Set 0 to display keywords without changing the ranking. Example: 1.0
+
 reranker:
   local:
     model: jinaai/jina-embeddings-v5-text-nano-retrieval # The Hugging Face model name of the local embedding model. Example: jinaai/jina-embeddings-v5-text-nano

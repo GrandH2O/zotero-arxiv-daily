@@ -1,3 +1,4 @@
+from html import escape
 from .protocol import Paper
 import math
 
@@ -52,7 +53,40 @@ def get_empty_html():
   """
   return block_template
 
-def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None):
+
+def get_keywords_html(keywords:list[str]) -> str:
+  items = ', '.join(escape(str(keyword)) for keyword in keywords)
+  keywords_template = """
+  <table border="0" cellpadding="0" cellspacing="0" width="100%" style="font-family: Arial, sans-serif; border: 1px solid #ddd; border-radius: 8px; padding: 16px; background-color: #f9f9f9;">
+  <tr>
+    <td style="font-size: 16px; font-weight: bold; color: #333;">
+        Keywords from your Zotero abstracts
+    </td>
+  </tr>
+  <tr>
+    <td style="font-size: 14px; color: #333; padding: 8px 0;">
+        {keywords}
+    </td>
+  </tr>
+  <tr>
+    <td style="font-size: 12px; color: #666;">
+        Papers are ranked by semantic relevance plus a bonus for each matched keyword. Matched keywords are listed under each paper.
+    </td>
+  </tr>
+  </table>
+  """
+  return keywords_template.format(keywords=items)
+
+
+def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, matched_keywords:list[str]|None=None):
+    matched_keywords_row = ""
+    if matched_keywords:
+        matched_keywords_row = f"""
+    <tr>
+        <td style="font-size: 14px; color: #333; padding: 8px 0;">
+            <strong>Matched Keywords:</strong> {escape(', '.join(str(k) for k in matched_keywords))}
+        </td>
+    </tr>"""
     block_template = """
     <table border="0" cellpadding="0" cellspacing="0" width="100%" style="font-family: Arial, sans-serif; border: 1px solid #ddd; border-radius: 8px; padding: 16px; background-color: #f9f9f9;">
     <tr>
@@ -72,6 +106,7 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
             <strong>Relevance:</strong> {rate}
         </td>
     </tr>
+    {matched_keywords_row}
     <tr>
         <td style="font-size: 14px; color: #333; padding: 8px 0;">
             <strong>TLDR:</strong> {tldr}
@@ -85,7 +120,7 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
     </tr>
 </table>
 """
-    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations)
+    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, matched_keywords_row=matched_keywords_row)
 
 def get_stars(score:float):
     full_star = '<span class="full-star">⭐</span>'
@@ -104,10 +139,13 @@ def get_stars(score:float):
         return '<div class="star-wrapper">'+full_star * full_star_num + half_star * half_star_num + '</div>'
 
 
-def render_email(papers:list[Paper]) -> str:
+def render_email(papers:list[Paper], keywords:list[str]|None=None) -> str:
     parts = []
     if len(papers) == 0 :
-        return framework.replace('__CONTENT__', get_empty_html())
+        content = get_empty_html()
+        if keywords:
+            content = get_keywords_html(keywords) + '<br>' + content
+        return framework.replace('__CONTENT__', content)
     
     for p in papers:
         #rate = get_stars(p.score)
@@ -125,7 +163,9 @@ def render_email(papers:list[Paper]) -> str:
                 affiliations += ', ...'
         else:
             affiliations = 'Unknown Affiliation'
-        parts.append(get_block_html(p.title, authors, rate, p.tldr, p.pdf_url, affiliations))
+        parts.append(get_block_html(p.title, authors, rate, p.tldr, p.pdf_url, affiliations, getattr(p, 'matched_keywords', None)))
 
     content = '<br>' + '</br><br>'.join(parts) + '</br>'
+    if keywords:
+        content = get_keywords_html(keywords) + '<br>' + content
     return framework.replace('__CONTENT__', content)

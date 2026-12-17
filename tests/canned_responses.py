@@ -12,6 +12,8 @@ from zotero_arxiv_daily.protocol import CorpusPaper, Paper
 
 _AFFILIATION_MARKER = "You are an assistant who perfectly extracts affiliations"
 _AFFILIATION_RESPONSE = '["TsingHua University","Peking University"]'
+_KEYWORD_MARKER = "You are a research assistant who extracts salient research keywords from a Zotero library."
+_KEYWORD_RESPONSE = '{"keywords": ["widget engineering", "novel approach", "quantum computing"]}'
 _TLDR_RESPONSE = "Hello! How can I assist you today?"
 
 
@@ -34,6 +36,8 @@ def _make_chat_response(content: str) -> SimpleNamespace:
 def _stub_chat_create(**kwargs):
     messages = kwargs.get("messages", [])
     request_str = str(messages)
+    if _KEYWORD_MARKER in request_str:
+        return _make_chat_response(_KEYWORD_RESPONSE)
     if _AFFILIATION_MARKER in request_str:
         return _make_chat_response(_AFFILIATION_RESPONSE)
     return _make_chat_response(_TLDR_RESPONSE)
@@ -41,7 +45,12 @@ def _stub_chat_create(**kwargs):
 
 def _stub_response_create(**kwargs):
     request_str = str(kwargs.get("input", []))
-    content = _AFFILIATION_RESPONSE if _AFFILIATION_MARKER in request_str else _TLDR_RESPONSE
+    if _KEYWORD_MARKER in request_str:
+        content = _KEYWORD_RESPONSE
+    elif _AFFILIATION_MARKER in request_str:
+        content = _AFFILIATION_RESPONSE
+    else:
+        content = _TLDR_RESPONSE
     return SimpleNamespace(output_text=content)
 
 

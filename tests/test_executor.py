@@ -209,6 +209,71 @@ def test_run_end_to_end(config, monkeypatch):
     assert "text/html" in email_body
 
 
+def test_run_keywords_prioritize_matching_paper_and_render_them(config, monkeypatch):
+    """Keyword boost should lift a matching paper into the sent email."""
+    import smtplib
+
+    from omegaconf import open_dict
+
+    from tests.canned_responses import (
+        make_sample_paper,
+        make_stub_openai_client,
+        make_stub_smtp,
+        make_stub_zotero_client,
+    )
+
+    with open_dict(config):
+        config.executor.source = ["arxiv"]
+        config.executor.reranker = "api"
+        config.executor.send_empty = False
+        config.executor.max_paper_num = 1
+        config.keywords.enabled = True
+        config.keywords.num_keywords = 3
+        config.keywords.match_boost = 1.0
+
+    stub_zot = make_stub_zotero_client()
+    monkeypatch.setattr("zotero_arxiv_daily.executor.zotero.Zotero", lambda *a, **kw: stub_zot)
+
+    stub_client = make_stub_openai_client()
+    monkeypatch.setattr("zotero_arxiv_daily.executor.OpenAI", lambda **kw: stub_client)
+    monkeypatch.setattr("zotero_arxiv_daily.reranker.api.OpenAI", lambda **kw: stub_client)
+    retrieved = [
+        make_sample_paper(
+            title="Unmatched Paper",
+            abstract="This paper studies unrelated geology rocks and minerals.",
+            score=None,
+        ),
+        make_sample_paper(
+            title="Matched Paper",
+            abstract="We develop a novel approach for widget engineering.",
+            score=None,
+        ),
+    ]
+
+    import zotero_arxiv_daily.retriever.arxiv_retriever  # noqa: F401
+    from zotero_arxiv_daily.retriever.base import registered_retrievers
+
+    monkeypatch.setattr(registered_retrievers["arxiv"], "retrieve_papers", lambda self: retrieved)
+
+    sent = []
+    monkeypatch.setattr(smtplib, "SMTP", make_stub_smtp(sent))
+    monkeypatch.setattr("zotero_arxiv_daily.retriever.base.sleep", lambda _: None)
+
+    Executor(config).run()
+
+    assert len(sent) == 1
+    _, _, email_body = sent[0]
+    from email import message_from_string
+
+    message = message_from_string(email_body)
+    html = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
+    assert "Keywords from your Zotero abstracts" in html
+    assert "widget engineering" in html
+    assert "Matched Keywords:" in html
+    assert "Matched Paper" in html
+    assert "Unmatched Paper" not in html
+
+
 def test_run_no_papers_send_empty_false(config, monkeypatch):
     """When no papers are found and send_empty=false, no email is sent."""
     import smtplib

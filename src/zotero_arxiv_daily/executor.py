@@ -9,6 +9,7 @@ from datetime import datetime
 from .reranker import get_reranker_cls
 from .construct_email import render_email
 from .utils import send_email
+from .keywords import apply_keyword_priority, extract_salient_keywords
 from openai import OpenAI
 from tqdm import tqdm
 
@@ -96,6 +97,15 @@ class Executor:
         if len(corpus) == 0:
             logger.error(f"No zotero papers found. Please check your zotero settings:\n{self.config.zotero}")
             return
+
+        keywords: list[str] = []
+        if self.config.keywords.enabled:
+            keywords = extract_salient_keywords(corpus, self.openai_client, self.config)
+            if keywords:
+                logger.info(f"Extracted keywords: {', '.join(keywords)}")
+            else:
+                logger.warning("No keywords extracted; using semantic ranking only.")
+
         all_papers = []
         for source, retriever in self.retrievers.items():
             logger.info(f"Retrieving {source} papers...")
@@ -110,6 +120,17 @@ class Executor:
         if len(all_papers) > 0:
             logger.info("Reranking papers...")
             reranked_papers = self.reranker.rerank(all_papers, corpus)
+            if keywords:
+                reranked_papers = apply_keyword_priority(
+                    reranked_papers,
+                    keywords,
+                    boost=float(self.config.keywords.match_boost),
+                )
+                matched = sum(1 for paper in reranked_papers if paper.matched_keywords)
+                logger.info(
+                    f"Keyword matching: {matched} of {len(reranked_papers)} candidate papers "
+                    "matched at least one keyword"
+                )
             reranked_papers = reranked_papers[:self.config.executor.max_paper_num]
             logger.info("Generating TLDR and affiliations...")
             for p in tqdm(reranked_papers):
@@ -119,6 +140,6 @@ class Executor:
             logger.info("No new papers found. No email will be sent.")
             return
         logger.info("Sending email...")
-        email_content = render_email(reranked_papers)
+        email_content = render_email(reranked_papers, keywords=keywords)
         send_email(self.config, email_content)
         logger.info("Email sent successfully")

@@ -143,6 +143,11 @@ llm:
     model: ???
   language: English # Preferred language for the TL;DR. Example: English
 
+keywords:
+  enabled: false # Whether to extract salient keywords from your Zotero abstracts each run and boost matching candidates. Example: true
+  num_keywords: 12 # The maximum number of salient keywords to extract. Example: 12
+  match_boost: 1.0 # The relevance bonus added for each distinct matched keyword (the semantic relevance score is on a 0-10 scale). Set to 0 to display keywords without changing the ranking. Example: 1.0
+
 reranker:
   local:
     model: jinaai/jina-embeddings-v5-text-nano # The Hugging Face model name of the local embedding model. Example: jinaai/jina-embeddings-v5-text-nano
@@ -163,6 +168,8 @@ executor:
   source: ??? # The sources of papers to retrieve. Example: ['arxiv','biorxiv','medrxiv','chemrxiv']
   reranker: local # The reranker to use. Example: 'local' or 'api'
 ```
+
+When `keywords.enabled` is `true`, each run asks the configured LLM to extract up to `num_keywords` salient keywords from the unique abstracts in your Zotero library (falling back to a local TF-IDF extractor if the LLM call or its JSON output fails). Papers are still retrieved and semantically reranked as usual, then each candidate whose title or abstract matches a keyword receives `match_boost` per distinct matched keyword before the top `executor.max_paper_num` papers are selected. The extracted keywords and each paper's matched keywords are shown at the top of and inside the email. Keywords are used as a soft boost for ranking, not as a hard filter.
 
 That's all! Now you can test the workflow by manually triggering it:
 ![test](./assets/test.png)
