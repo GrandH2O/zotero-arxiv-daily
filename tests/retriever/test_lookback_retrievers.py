@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from omegaconf import open_dict
 
 import zotero_arxiv_daily.retriever.arxiv_retriever as arxiv_retriever
@@ -149,3 +151,90 @@ def test_base_retriever_applies_max_candidates_cap(config, monkeypatch):
 
     converted = retriever.retrieve_papers()
     assert len(converted) == 1
+
+
+def _set_arxiv_lookback_config(config):
+    with open_dict(config.source.arxiv):
+        config.source.arxiv.category = ["cs.LG"]
+        config.source.arxiv.include_cross_list = False
+    with open_dict(config.retrieval):
+        config.retrieval.lookback_days = 2
+
+
+def test_arxiv_date_query_retries_http_429_then_succeeds(config, monkeypatch):
+    now = datetime.now(timezone.utc)
+    target = _fake_arxiv("Target paper", now - timedelta(minutes=5), "cs.LG", "2612.00001")
+    calls = []
+    sleeps = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def results(self, search):
+            calls.append(1)
+
+            def _results():
+                if len(calls) <= 2:
+                    raise arxiv_retriever.arxiv.HTTPError("https://export.arxiv.org/api/query", 0, 429)
+                yield target
+
+            return _results()
+
+    monkeypatch.setattr(arxiv_retriever.arxiv, "Client", FakeClient)
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda seconds: sleeps.append(seconds))
+    _set_arxiv_lookback_config(config)
+
+    raw = ArxivRetriever(config)._retrieve_raw_papers()
+
+    assert [paper.title for paper in raw] == ["Target paper"]
+    assert len(calls) == 3
+    assert sleeps == [30, 60]
+
+
+def test_arxiv_date_query_raises_after_repeated_429(config, monkeypatch):
+    calls = []
+    sleeps = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def results(self, search):
+            calls.append(1)
+            raise arxiv_retriever.arxiv.HTTPError("https://export.arxiv.org/api/query", 0, 429)
+
+    monkeypatch.setattr(arxiv_retriever.arxiv, "Client", FakeClient)
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda seconds: sleeps.append(seconds))
+    _set_arxiv_lookback_config(config)
+
+    with pytest.raises(arxiv_retriever.arxiv.HTTPError) as exc_info:
+        ArxivRetriever(config)._retrieve_raw_papers()
+
+    assert exc_info.value.status == 429
+    assert len(calls) == arxiv_retriever.ARXIV_429_MAX_ATTEMPTS
+    assert sleeps == [30, 60, 90, 120]
+
+
+def test_arxiv_date_query_does_not_retry_non_429_http_error(config, monkeypatch):
+    calls = []
+    sleeps = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def results(self, search):
+            calls.append(1)
+            raise arxiv_retriever.arxiv.HTTPError("https://export.arxiv.org/api/query", 0, 503)
+
+    monkeypatch.setattr(arxiv_retriever.arxiv, "Client", FakeClient)
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda seconds: sleeps.append(seconds))
+    _set_arxiv_lookback_config(config)
+
+    with pytest.raises(arxiv_retriever.arxiv.HTTPError) as exc_info:
+        ArxivRetriever(config)._retrieve_raw_papers()
+
+    assert exc_info.value.status == 503
+    assert len(calls) == 1
+    assert sleeps == []

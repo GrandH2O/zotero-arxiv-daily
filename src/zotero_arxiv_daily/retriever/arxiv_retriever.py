@@ -25,6 +25,12 @@ DOWNLOAD_TIMEOUT = (10, 60)
 PDF_EXTRACT_TIMEOUT = 180
 TAR_EXTRACT_TIMEOUT = 180
 
+# arXiv rate-limits large date-range queries with HTTP 429. Retry the whole
+# query with linear backoff (30/60/90/120s) instead of failing the run after
+# the client's short built-in retry window.
+ARXIV_429_MAX_ATTEMPTS = 5
+ARXIV_429_RETRY_DELAY_SECONDS = 30
+
 HTML_TAG_PATTERN = re.compile(
     r"</?(?:p|a|span|div|b|i|strong|em|br|hr|h[1-6]|ul|ol|li|sub|sup|table|tr|td|th)\b(?:\s+[^>]*)?/?>",
     flags=re.IGNORECASE,
@@ -245,7 +251,20 @@ class ArxivRetriever(BaseRetriever):
             sort_by=arxiv.SortCriterion.SubmittedDate,
             sort_order=arxiv.SortOrder.Descending,
         )
-        results = list(client.results(search))
+        results: list[ArxivResult] = []
+        for attempt in range(ARXIV_429_MAX_ATTEMPTS):
+            try:
+                results = list(client.results(search))
+                break
+            except arxiv.HTTPError as exc:
+                if exc.status != 429 or attempt == ARXIV_429_MAX_ATTEMPTS - 1:
+                    raise
+                wait_seconds = ARXIV_429_RETRY_DELAY_SECONDS * (attempt + 1)
+                logger.warning(
+                    f"arXiv API returned HTTP 429; retry {attempt + 1}/{ARXIV_429_MAX_ATTEMPTS} "
+                    f"in {wait_seconds}s..."
+                )
+                sleep(wait_seconds)
 
         raw_papers: list[ArxivResult] = []
         seen_paper_ids: set[str] = set()
